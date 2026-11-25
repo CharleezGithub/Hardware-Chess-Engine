@@ -43,7 +43,8 @@ class GameController(maxDepth: Int = 2) extends Module {
     val state = RegInit(sSeed)
     val afterSeed = RegInit(sIdle)
     val search = Module(new minimax(maxDepth))
-    val generator = Module(new MoveGenerator)
+    val generator = Module(new MoveGenerator(maxDepth))
+    generator.connectSearch(search)
     val draws = Module(new DrawHistory(maxDepth))
     search.io.board := board
     search.io.isWhiteTurn := whiteToMove

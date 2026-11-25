@@ -3,7 +3,7 @@ import chisel3.util._
 
 // Legal moves and king safety for all six piece types.
 // Square 0 is a8; white pawns move towards row 0, black towards row 7.
-class MoveGenerator extends Module {
+class MoveGenerator(searchDepth: Int = 0) extends Module {
     val io = IO(new Bundle {
         // Hold these inputs steady while request is high. Drop request after
         // accepting moveValid or moveFinished, before asking for another move.
@@ -14,6 +14,7 @@ class MoveGenerator extends Module {
         val epOnly = Input(Bool()) // Check whether an en passant right affects repetition.
         val epAdjacent = Output(Bool())
         val cursor = Input(UInt(13.W))
+        val search = if (searchDepth > 0) Some(new SearchMoveControl(searchDepth)) else None
 
         val generatedMove = Output(UInt(12.W))
         val nextCursor = Output(UInt(13.W))
@@ -21,6 +22,18 @@ class MoveGenerator extends Module {
         val moveFinished = Output(Bool())
         val inCheck = Output(Bool())
     })
+
+    def connectSearch(engine: minimax): Unit = {
+        val ctl = io.search.get
+        ctl.list := engine.io.listing
+        ctl.ply := engine.io.ply
+        ctl.start := engine.io.start
+        ctl.cutoff := engine.io.cutoff
+        ctl.cutoffMove := engine.io.cutoffMove
+        engine.io.knightFirst := ctl.knightFirst
+        engine.io.allowKnightAfter := ctl.allowKnightAfter
+        engine.io.pawnReply := ctl.pawnReply
+    }
 
     val ownPawn = Mux(io.whiteTurn, pieces.white_pawn, pieces.black_pawn)
     val ownKing = Mux(io.whiteTurn, pieces.white_king, pieces.black_king)
@@ -172,7 +185,7 @@ class MoveGenerator extends Module {
     val kingSquare = PriorityEncoder(kingSquares)
     io.inCheck := kingPresent && kingAttacked(io.board, kingSquare)
 
-    val sIdle :: sSource :: sGenerate :: sTest :: sCastleEnd :: sValid :: sFinished :: Nil = Enum(7)
+    val sIdle :: sStage :: sSource :: sGenerate :: sTest :: sCastleEnd :: sValid :: sFinished :: Nil = Enum(8)
     val state = RegInit(sIdle)
 
     // Reuse the king-safety circuit for both steps of a castle. First test
@@ -194,33 +207,135 @@ class MoveGenerator extends Module {
     val remainingSources = RegInit(0.U(64.W))
     val firstTarget = RegInit(0.U(6.W))
     val move = Cat(fromSquare, toSquare)
+    val listing = io.search.map(_.list).getOrElse(false.B)
+    val stage = RegInit(MoveStage.all)
+    val probing = stage === MoveStage.firstHint || stage === MoveStage.secondHint
+    val hints = WireDefault(VecInit(Seq.fill(2)(0.U(14.W)))) // valid, knight, from, to
+    val bookmark = WireDefault(0.U.asTypeOf(new MoveBookmark))
+    val filteredSources = WireDefault(ownSquares)
+    val improvingTargets = WireDefault(0.U(64.W))
+    io.search.foreach { ctl =>
+        val saved = Mem(searchDepth + 1, new MoveBookmark)
+        bookmark := saved(ctl.ply)
+        when(listing && io.moveValid) {
+            val next = Wire(new MoveBookmark)
+            next.stage := stage
+            next.from := fromSquare
+            next.sources := remainingSources
+            next.targets := remainingTargets & (remainingTargets - 1.U)
+            saved.write(ctl.ply, next)
+        }
+        val recent = RegInit(VecInit(Seq.fill(searchDepth + 1)(VecInit(Seq.fill(2)(0.U(14.W))))))
+        hints := recent(ctl.ply)
+        when(ctl.start) {
+            for (pair <- recent; hint <- pair) hint := 0.U
+        }.elsewhen(ctl.cutoff && hints(0) =/= Cat(true.B, ctl.cutoffMove)) {
+            recent(ctl.ply)(1) := hints(0)
+            recent(ctl.ply)(0) := Cat(true.B, ctl.cutoffMove)
+        }
+        val filter = Module(new SearchSourceFilter)
+        filter.io.board := io.board
+        filter.io.white := io.whiteTurn
+        filter.io.ep := io.history.epTarget
+        filter.io.stage := stage
+        filteredSources := filter.io.sources
+        ctl.pawnReply := filter.io.pawnReply && !io.inCheck
+
+        // Both colors use the evaluator's tables viewed from their own side.
+        val canonicalFrom = Mux(io.whiteTurn, fromSquare, fromSquare ^ 56.U)
+        val kind = Mux(io.whiteTurn, movingPiece, movingPiece - 6.U)
+        val masks = PieceSquareTables.byPiece.flatMap { rows =>
+            val values = rows.flatten
+            values.map(v => values.zipWithIndex.foldLeft(BigInt(0)) { case (bits,(score,i)) =>
+                if (score - v >= 15) bits.setBit(i) else bits
+            }.U(64.W))
+        }
+        val mask = VecInit(masks)(Cat((kind - 1.U)(2,0), canonicalFrom))
+        improvingTargets := Mux(io.whiteTurn, mask, Cat((0 until 8).map(r => mask(r*8+7,r*8))))
+    }
+    val hint = Mux(stage === MoveStage.secondHint, hints(1), hints(0))
+    val isPromotion = candidate.promotes
+    def tried(knight: Boolean) = listing && stage =/= MoveStage.all &&
+        hints.map(_ === Cat(true.B, knight.B, move)).reduce(_ || _)
+    val queenTried = tried(false)
+    val knightTried = tried(true)
+    val duplicate = !probing && queenTried && (!isPromotion || knightTried)
+    io.search.foreach { ctl =>
+        ctl.knightFirst := Mux(probing, hint(12), isPromotion && queenTried)
+        ctl.allowKnightAfter := !probing && !queenTried && !knightTried
+    }
+    val enemyPawns = squaresContaining(io.board, enemyPawn)
+    val pawnSpecial = Mux(movingPiece === ownPawn,
+        epSquare | Mux(io.whiteTurn, "hff".U(64.W), "hff00000000000000".U(64.W)), 0.U)
+    val highCaptures = capturable & ~enemyPawns
+    val lowCaptures = (enemyPawns | pawnSpecial) & ~highCaptures
+    val quietTargets = ~(highCaptures | lowCaptures)
+    val stageMask = MuxLookup(stage, ~0.U(64.W))(Seq(
+        MoveStage.firstHint -> UIntToOH(hint(5,0),64), MoveStage.secondHint -> UIntToOH(hint(5,0),64),
+        MoveStage.capturePiece -> highCaptures, MoveStage.pawnOrPromotion -> lowCaptures,
+        MoveStage.improving -> (quietTargets & improvingTargets),
+        MoveStage.remaining -> (quietTargets & ~improvingTargets)))
+
+    def advanceStage(): Unit = {
+        when(stage === MoveStage.all || stage === MoveStage.remaining) { state := sFinished }
+        .otherwise { stage := stage + 1.U; state := sStage }
+    }
     when(!io.request) {
         state := sIdle
     }.otherwise {
         switch(state) {
             is(sIdle) {
-                remainingSources := Mux(io.epOnly, epSources, ownSquares & atOrAbove(io.cursor(11, 6)))
-                state := Mux(io.cursor(12), sFinished, sSource)
+                stage := MoveStage.all
+                when(listing && io.cursor =/= 0.U) {
+                    stage := bookmark.stage
+                    fromSquare := bookmark.from
+                    remainingSources := bookmark.sources
+                    remainingTargets := bookmark.targets
+                    state := Mux(bookmark.targets.orR, sTest, sSource)
+                    when(bookmark.stage === MoveStage.firstHint || bookmark.stage === MoveStage.secondHint) {
+                        stage := bookmark.stage + 1.U
+                        state := sStage
+                    }
+                }.elsewhen(listing) {
+                    stage := Mux(io.search.map(_.ply === 0.U).getOrElse(true.B), MoveStage.all, MoveStage.firstHint)
+                    state := sStage
+                }.otherwise {
+                    remainingSources := Mux(io.epOnly, epSources, ownSquares & atOrAbove(io.cursor(11, 6)))
+                    state := Mux(io.cursor(12), sFinished, sSource)
+                }
+            }
+            is(sStage) {
+                when(probing) {
+                    fromSquare := hint(11,6)
+                    firstTarget := 0.U
+                    when(hint(13) && ownSquares(hint(11,6))) { state := sGenerate }
+                    .otherwise { advanceStage() }
+                }.otherwise {
+                    remainingSources := filteredSources
+                    state := sSource
+                }
             }
             is(sSource) {
                 val nextSource = PriorityEncoder(remainingSources)
                 fromSquare := nextSource
-                firstTarget := Mux(nextSource === io.cursor(11, 6), io.cursor(5, 0), 0.U)
+                firstTarget := Mux(!listing && nextSource === io.cursor(11, 6), io.cursor(5, 0), 0.U)
                 remainingSources := remainingSources & (remainingSources - 1.U)
-                state := Mux(remainingSources.orR, sGenerate, sFinished)
+                when(remainingSources.orR) { state := sGenerate }.otherwise { advanceStage() }
             }
             is(sGenerate) {
-                val candidates = Mux(io.epOnly, pawnCaptures & epSquare, targets & atOrAbove(firstTarget))
+                val candidates = Mux(io.epOnly, pawnCaptures & epSquare, targets & atOrAbove(firstTarget) & stageMask)
                 remainingTargets := candidates
                 state := Mux(candidates.orR, sTest, sSource)
+                when(probing && !candidates.orR) { advanceStage() }
             }
             is(sTest, sCastleEnd) {
-                when(safe) {
+                when(safe && !duplicate && !(probing && hint(12) && !isPromotion)) {
                     state := Mux(crossing, sCastleEnd, sValid)
                 }.otherwise {
                     val rest = remainingTargets & (remainingTargets - 1.U)
                     remainingTargets := rest
                     state := Mux(rest.orR, sTest, sSource)
+                    when(probing) { advanceStage() }
                 }
             }
             // sValid and sFinished hold their result until request falls.

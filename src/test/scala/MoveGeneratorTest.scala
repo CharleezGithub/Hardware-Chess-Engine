@@ -228,7 +228,8 @@ class KingPawnSearchHarness(depth: Int, enablePruning: Boolean = true) extends M
         val sawPiece = Output(Bool())
     })
     val search = Module(new minimax(depth, enablePruning))
-    val generator = Module(new MoveGenerator)
+    val generator = Module(new MoveGenerator(depth))
+    generator.connectSearch(search)
     // These short fixtures start with no reversible history.
     search.io.halfMoves := 0.U
     search.io.historyDone := true.B

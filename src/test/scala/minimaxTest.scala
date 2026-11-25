@@ -73,7 +73,7 @@ class minimaxTest extends AnyFlatSpec with ChiselScalatestTester {
 
     def runSearch(depth: Int): Unit = {
 
-        test(new minimax(depth)) { dut =>
+        test(new minimax(depth, optimized = false)) { dut =>
 
             // Starting position
             // Black rook on a8, black king on e8

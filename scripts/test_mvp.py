@@ -53,7 +53,7 @@ def main():
     uart = build("uart", "uart_test", "generated/sim_test/Top.v", "generated/sim/uart_test.sv")
     build("interactive", "uart_test", "generated/sim/Top.v", "generated/sim/interactive.sv")
     env["CHESS_SIM_IMAGE"] = build("interactive_test", "uart_test", "generated/sim_test/Top.v", "generated/sim/interactive.sv")
-    for image, extra in [(moves, []), (search1, ["+leaf"])]:
+    for image, extra in [(moves, []), (search1, ["+leaf"]), (search2, ["+cache"])]:
         run([simulator, image] + extra)
 
     # Both variants run identical positions and assert complete board undo.

@@ -2,7 +2,7 @@
 
 Choose either color from the standard starting position. White moves first;
 if you play Black, the engine makes the opening move. All six piece types can move, capture and give check. The
-FPGA uses depth-6 minimax; local RTL simulation uses depth 4 with alpha-beta
+FPGA uses depth-8 minimax; local RTL simulation uses depth 4 with alpha-beta
 pruning. Pawns can promote to a queen or a knight, and the engine searches both choices.
 
 The hardware owns the board and validates every human move. It handles pawn
@@ -74,6 +74,7 @@ packages are required for the window.
 
 ## Play on Basys 3
 
+Run `sbt run` to refresh the root `Top.v` used by the Vivado GUI project.
 The native test command also generates `generated/fpga/Top.v`. In a shell with
 Vivado available, build and program the FPGA:
 
@@ -147,8 +148,17 @@ It scans from `cursor`, returns a legal `generatedMove` and `nextCursor`, or
 asserts `moveFinished` at 4096. `inCheck` describes the supplied board.
 Keep board, side and cursor stable while `request` is high. Read the result
 when `moveValid` or `moveFinished` is high, then lower `request` for a clock.
-Minimax saves a separate cursor at each depth and asserts `moveRequest` while
-waiting, including terminal-position checks at the search limit.
+During search, the generator saves the remaining source and destination masks
+at each ply. The root keeps square order. Below the root it tries two recent
+cutoff moves, captures of non-pawns, captures of pawns and promotions, then
+quiet moves that improve the piece-square score by at least 15 and the remaining
+quiet moves. At the depth limit an unobstructed pawn off the king's lines can
+prove that a legal move exists while the king is out of check.
+
+The 2,048-entry position cache checks the complete board, side, castling rights,
+en passant square and remaining depth. Search uses cached scores only when the
+half-move clock plus the remaining depth is below eight, so a draw by history
+cannot change the result.
 
 UART uses stop-and-wait requests. Send one packet, then read its reply before
 sending another. A packet interrupted for 100 ms is discarded.

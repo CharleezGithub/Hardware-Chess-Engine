@@ -105,6 +105,20 @@ module minimax_native_test;
     for (n = 0; n < 64; n = n + 1) board[n] = 0;
     repeat (3) tick;
     @(negedge clock); reset = 0;
+    if ($test$plusargs("cache")) begin : cache_case
+      integer first_cycles, first_move, first_score;
+      repeat (2050) tick; // The table clears its valid bits after reset.
+      prepare;
+      board[63] = 6; board[7] = 12; board[35] = 4; board[18] = 9;
+      run_search;
+      first_cycles = cycles; first_move = bestMove; first_score = bestScore;
+      @(negedge clock); start = 0; tick;
+      run_search;
+      if (bestMove !== first_move || bestScore !== first_score || cycles >= first_cycles)
+        $fatal(1, "Repeating a search must reuse cached positions and preserve the result");
+      $display("PASS warm cache: %0d cycles vs %0d cold", cycles, first_cycles);
+      $finish;
+    end
     if ($test$plusargs("leaf")) begin
       prepare;
       whiteTurn = 1;

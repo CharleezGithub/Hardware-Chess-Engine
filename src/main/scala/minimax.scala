@@ -26,10 +26,12 @@ class SearchReg extends Bundle {
     // Alpha beta pruning
     val alpha = SInt(32.W) // Lower bound by white's max scores
     val beta = SInt(32.W) // Upper bound by black's min scores
+    val initialAlpha = SInt(32.W)
+    val initialBeta = SInt(32.W)
 
 }
 
-class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
+class minimax(maxDepth: Int, enablePruning: Boolean = true, optimized: Boolean = true) extends Module {
     if (maxDepth < 1) {
         throw new IllegalArgumentException("maxDepth must be at least 1")
     }
@@ -54,6 +56,12 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
         val generatedMove = Input(UInt(12.W))
         val nextCursor = Input(UInt(13.W))
         val inCheck = Input(Bool())
+        val knightFirst = Input(Bool())
+        val allowKnightAfter = Input(Bool())
+        val pawnReply = Input(Bool())
+        val listing = Output(Bool())
+        val cutoff = Output(Bool())
+        val cutoffMove = Output(UInt(13.W))
 
         // Output til MoveGenerator
         val moveRequest = Output(Bool())
@@ -117,7 +125,7 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
     io.moveWhiteTurn := currentWhiteTurn
 
     // fsm for at komme rundt i depths
-    val sIdle :: sInit :: sGetMove :: sMakeMove :: sRecord :: sEvaluate :: sBacktrack :: sUpdate :: sDone :: Nil = Enum(9)
+    val sIdle :: sInit :: sGetMove :: sMakeMove :: sRecord :: sProbe :: sEvaluate :: sBacktrack :: sUpdate :: sDone :: Nil = Enum(10)
 
     val state = RegInit(sIdle)
 
@@ -125,6 +133,28 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
     io.moveRequest := state === sGetMove || state === sEvaluate
     io.recordPosition := state === sRecord
     val drawn = RegInit(false.B)
+    io.listing := optimized.B && state === sGetMove
+    io.cutoff := false.B
+    io.cutoffMove := Cat(searchReg(currentDepth).knight, searchReg(currentDepth).activeMove)
+
+    val node = searchReg(currentDepth)
+    val remaining = maxDepth.U - currentDepth
+    // Inside this window neither a third occurrence nor 100 reversible plies
+    // is possible. Outside it the search must consult its actual move history.
+    val cacheable = currentDepth =/= 0.U && remaining =/= 0.U && (node.halfMoves +& remaining) < 8.U
+    val cache = if (optimized && enablePruning) Some(Module(new PositionCache(maxDepth))) else None
+    val fromCache = RegInit(false.B)
+    cache.foreach { c =>
+        c.io.board := workingBoard
+        c.io.history := node.history
+        c.io.white := currentWhiteTurn
+        c.io.remaining := remaining
+        c.io.probe := state === sRecord && io.historyDone && !io.drawn && cacheable
+        c.io.store := state === sBacktrack && cacheable && !fromCache
+        c.io.alpha := node.initialAlpha
+        c.io.beta := node.initialBeta
+        c.io.score := returnedScore
+    }
 
     switch(state) {
 
@@ -182,7 +212,8 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
                     io.nextCursor
 
                 searchReg(currentDepth).hasMove := true.B
-                searchReg(currentDepth).knight := false.B
+                searchReg(currentDepth).knight := optimized.B && io.knightFirst
+                searchReg(currentDepth).tryKnightNext := !optimized.B || io.allowKnightAfter
 
                 state := sMakeMove
 
@@ -263,11 +294,13 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
 
             searchReg(nextDepth).alpha := searchReg(currentDepth).alpha
             searchReg(nextDepth).beta := searchReg(currentDepth).beta
+            searchReg(nextDepth).initialAlpha := searchReg(currentDepth).alpha
+            searchReg(nextDepth).initialBeta := searchReg(currentDepth).beta
 
             val action = new ChessMove(fromSquare, toSquare, workingBoard(fromRow)(fromCol),
                 workingBoard(toRow)(toCol))
             val parent = searchReg(currentDepth)
-            parent.tryKnightNext := action.promotes && !parent.knight
+            parent.tryKnightNext := parent.tryKnightNext && action.promotes && !parent.knight
             action.play(workingBoard, parent.knight)
             searchReg(nextDepth).history := action.nextHistory(searchReg(currentDepth).history)
             searchReg(nextDepth).halfMoves := action.nextHalfMoves(parent.halfMoves)
@@ -297,14 +330,24 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
         is(sRecord) {
             when(io.historyDone) {
                 drawn := io.drawn
+                fromCache := false.B
                 state := Mux(io.drawn || currentDepth === maxDepth.U, sEvaluate, sGetMove)
+                when(!io.drawn && cacheable && cache.map(_.io.ready).getOrElse(false.B)) { state := sProbe }
             }
+        }
+
+        is(sProbe) {
+            when(cache.map(_.io.hit).getOrElse(false.B)) {
+                returnedScore := cache.map(_.io.result).getOrElse(0.S)
+                fromCache := true.B
+                state := sBacktrack
+            }.otherwise { state := sGetMove }
         }
 
         is(sEvaluate) {
             // Even at the depth limit, check for mate/stalemate before using
             // the static score. Finding one legal move is enough here.
-            when(io.moveValid) {
+            when(io.moveValid || (optimized.B && io.pawnReply)) {
                 returnedScore := Mux(drawn, 0.S, evaluator.io.score)
                 state := sBacktrack
             }.elsewhen(io.moveFinished) {
@@ -327,6 +370,7 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
         }
 
         is(sUpdate) {
+            fromCache := false.B
             val node = searchReg(currentDepth)
 
             val betterScore = Mux(
@@ -371,6 +415,7 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
             // Compile-time switch lets regression tests compare against a
             // complete minimax search without changing the engine interface.
             when(enablePruning.B && newAlpha >= newBeta) {
+                io.cutoff := true.B
                 // Remaining moves cannot improve an ancestor's choice.
                 when(currentDepth === 0.U) {
                     bestMoveReg := updatedBestMove
