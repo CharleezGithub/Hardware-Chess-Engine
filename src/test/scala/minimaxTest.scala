@@ -95,6 +95,9 @@ class minimaxTest extends AnyFlatSpec with ChiselScalatestTester {
             }
 
             dut.io.isWhiteTurn.poke(true.B)
+            dut.io.halfMoves.poke(0.U)
+            dut.io.historyDone.poke(true.B)
+            dut.io.drawn.poke(false.B)
             dut.io.moveValid.poke(false.B)
             dut.io.moveFinished.poke(false.B)
             dut.io.generatedMove.poke(0.U)

@@ -106,6 +106,7 @@ def generate():
     exchange(3, 12, 20, 0); expect_status(5); unchanged; // Wrong color.
     exchange(3, 60, 51, 0); expect_status(5); unchanged; // Friendly capture.
     exchange(3, 255, 0, 0); expect_status(5); unchanged;
+    exchange(3, 52, 100, 0); expect_status(5); unchanged; // Knight flag on e2e4.
     exchange(3, 52, 36, 1); expect_status(6); unchanged; // Bad checksum.
     exchange(99, 0, 0, 0); expect_status(6); unchanged;
     // A truncated packet times out and the next header resynchronizes.
@@ -131,7 +132,18 @@ def generate():
     $display("PASS human and engine promotion over UART");
     exchange(1, 0, 0, 0);
 '''
+    checks += fixture({4: 4, 8: 1, 10: 12, 12: 6, 45: 2}) + r'''
+    exchange(3, 8, 64, 0); expect_status(2); // a7a8n#
+    if(piece(0) != 3) $fatal(1, "Knight promotion lost over UART");
+    exchange(1, 0, 0, 0);
+'''
+    checks += fixture({60: 10, 48: 7, 41: 6, 52: 12, 21: 8}) + r'''
+    exchange(3, 41, 50, 0); expect_status(3); // Kc2 a1=N#
+    if(piece(56) != 9) $fatal(1, "Engine failed to commit knight promotion");
+    exchange(1, 0, 0, 0);
+'''
     checks += fixture({0: 12, 17: 5, 18: 6}) + r'''
+    dut.game.halfMoves = 99; // Qb7# on the hundredth half-move.
     exchange(3, 17, 9, 0); expect_status(2);
     save_board;
     exchange(3, 9, 17, 0); expect_status(2); unchanged;
@@ -150,6 +162,59 @@ def generate():
     exchange(1, 0, 0, 0); expect_status(0);
     if(piece(52) != 1 || piece(12) != 7) $fatal(1, "New game failed");
     $display("PASS both winners, stalemate, bare kings and new game");
+    exchange(1, 1, 0, 0); expect_status(1); // Human Black; White has already moved.
+    if(piece(57) == 3 && piece(62) == 3 && response[24] == 8'h11 &&
+       response[25] == 8'h11 && response[26] == 8'h11 && response[27] == 8'h11)
+      $fatal(1,"Engine did not open for White");
+    save_board;
+    exchange(3, 60, 52, 0); expect_status(5); unchanged;
+    exchange(3, 12, 28, 0); expect_status(1);
+    exchange(2, 0, 0, 0); expect_status(1);
+    exchange(1, 0, 0, 0); expect_status(0);
+'''
+    checks += fixture({60: 6, 63: 4, 0: 12}) + r'''
+    exchange(3, 60, 62, 0); expect_status(0); // e1g1 also moves the rook.
+    if(piece(62)!=6 || piece(61)!=4 || piece(63)!=0 || piece(60)!=0 ||
+       dut.game.history_castling[3:2]!=0) $fatal(1,"Castle not committed");
+    exchange(1, 0, 0, 0);
+'''
+    checks += fixture({60: 6, 63: 4, 0: 12}) + r'''
+    exchange(3, 63, 62, 0); expect_status(0);
+    exchange(3, 62, 63, 0); expect_status(0);
+    exchange(3, 60, 62, 0); expect_status(5); // Returning the rook never restores its right.
+    exchange(1, 0, 0, 0);
+'''
+    checks += fixture({60: 6, 7: 12, 50: 1, 33: 7}) + r'''
+    exchange(3, 50, 34, 0); expect_status(0); // c2c4, engine b4xc3 en passant.
+    if(piece(34)!=0 || piece(33)!=0 || piece(42)!=7 || dut.game.history_epTarget!=0)
+      $fatal(1,"Engine en passant not committed");
+    exchange(1, 0, 0, 0);
+    exchange(4, 63, 4, 0); expect_status(0);
+    if(dut.game.history_castling!=0) $fatal(1,"Edited board retained castling history");
+    $display("PASS side selection, castling, en passant, and history reset");
+'''
+    checks += fixture({7: 12, 13: 6, 37: 2, 56: 3}) + r'''
+    exchange(4, 56, 3, 0); // Seed the edited position with White to play.
+    // Black's only legal reply alternates Kh7/Kh8.
+    exchange(3, 56, 41, 0); expect_status(0);
+    exchange(3, 41, 56, 0); expect_status(0);
+    exchange(3, 56, 41, 0); expect_status(0);
+    exchange(3, 41, 56, 0); expect_status(4);
+    if(piece(7)!=12 || piece(56)!=3) $fatal(1, "Threefold occurred on the wrong ply");
+    exchange(2, 0, 0, 0); expect_status(4);
+    exchange(1, 0, 0, 0);
+'''
+    checks += fixture({7: 12, 13: 6, 37: 2, 56: 3}) + r'''
+    dut.game.halfMoves = 99;
+    exchange(3, 56, 41, 0); expect_status(4);
+    if(piece(7)!=12 || piece(41)!=3) $fatal(1, "Engine played past fifty moves");
+    exchange(1, 0, 0, 0);
+'''
+    checks += fixture({60: 6, 7: 12, 50: 1}) + r'''
+    dut.game.halfMoves = 99;
+    exchange(3, 50, 42, 0); expect_status(0);
+    if(dut.game.halfMoves!=1) $fatal(1, "Pawn move did not reset half-move clock");
+    $display("PASS threefold, fifty moves, pawn reset and mate precedence");
     $display("ALL UART GAME CHECKS PASSED");
     $finish;
   end

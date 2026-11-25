@@ -39,7 +39,8 @@ class EngineWorker:
                 frame = command_frame(*command)
                 started = time.perf_counter()
                 response = transport.exchange(frame)
-                elapsed = time.perf_counter() - started if command[0] == 3 else None
+                plays_move = command[0] == 3 or (command[0] == 1 and command[1] == 1)
+                elapsed = time.perf_counter() - started if plays_move else None
                 self.results.put((command, response, None, elapsed))
         except Exception as exc:
             if not self.stopped.is_set():
@@ -68,12 +69,13 @@ class EngineWorker:
 
 
 class ChessWindow:
-    def __init__(self, root, transport_factory):
+    def __init__(self, root, transport_factory, side="white"):
         self.root, self.factory = root, transport_factory
         self.board = [0] * 64
         self.status = None
         self.connected = self.busy = self.closed = self.reconnecting = False
-        self.flipped = False
+        self.black = side == "black"
+        self.flipped = self.black
         self.selected = self.press_origin = self.ghost = self.pending_move = None
         self.dragging = False
         self.changed = set()
@@ -100,7 +102,12 @@ class ChessWindow:
             "Chess" + (" — " + self.message.get() if self.message.get() else "")))
         self.detail = tk.StringVar(value="")
         self.menu = tk.Menu(root, tearoff=False)
-        self.menu.add_command(label="New game", command=lambda: self.submit(1))
+        self.promotion_menu = tk.Menu(root, tearoff=False)
+        self.menu.add_command(label="New game", command=lambda: self.submit(1, int(self.black)))
+        sides = tk.Menu(self.menu, tearoff=False)
+        sides.add_command(label="White", command=lambda: self.submit(1, 0))
+        sides.add_command(label="Black", command=lambda: self.submit(1, 1))
+        self.menu.add_cascade(label="New game as", menu=sides)
         self.menu.add_command(label="Refresh board", command=lambda: self.submit(2))
         self.menu.add_command(label="Flip board", command=self.flip)
         self.menu.add_command(label="Reconnect", command=self.reconnect)
@@ -110,7 +117,7 @@ class ChessWindow:
         self.canvas.bind("<Button-3>", self.show_menu)
 
         self.worker = EngineWorker(self.factory)
-        self.submit(1, connecting=True)
+        self.submit(1, int(self.black), connecting=True)
         self.poll_timer = root.after(40, self.poll)
         self.reconnect_timer = None
 
@@ -179,7 +186,11 @@ class ChessWindow:
             self.draw_piece(self.board[self.selected], *self.ghost, cell)
 
     def can_move(self):
-        return self.connected and not self.busy and self.status in (0, 5, 6)
+        return self.connected and not self.busy and self.status in (0, 1, 5, 6)
+
+    def own_piece(self, square):
+        piece = self.board[square]
+        return 7 <= piece <= 12 if self.black else piece in WHITE
 
     def on_press(self, event):
         if not self.can_move():
@@ -187,9 +198,9 @@ class ChessWindow:
         target = self.square_at(event.x, event.y)
         if target is None:
             self.clear_selection()
-        elif self.selected is not None and target != self.selected and self.board[target] not in WHITE:
-            self.submit(3, self.selected, target)
-        elif self.board[target] in WHITE:
+        elif self.selected is not None and target != self.selected and not self.own_piece(target):
+            self.play_move(self.selected, target)
+        elif self.own_piece(target):
             self.selected = target
             self.press_origin = (event.x, event.y)
             self.draw()
@@ -212,7 +223,7 @@ class ChessWindow:
         self.press_origin = self.ghost = None
         self.dragging = False
         if dragged and target is not None and target != source:
-            self.submit(3, source, target)
+            self.play_move(source, target)
         else:
             self.draw()
 
@@ -225,9 +236,20 @@ class ChessWindow:
         self.flipped = not self.flipped
         self.clear_selection()
 
+    def play_move(self, source, target):
+        piece = self.board[source]
+        if (piece == 1 and target < 8) or (piece == 7 and target >= 56):
+            menu = self.promotion_menu
+            menu.delete(0, "end")
+            menu.add_command(label="Promote to queen", command=lambda: self.submit(3, source, target))
+            menu.add_command(label="Promote to knight", command=lambda: self.submit(3, source, target | 64))
+            menu.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
+        else:
+            self.submit(3, source, target)
+
     def update_controls(self):
         ready = self.connected and not self.busy
-        for label in ("New game", "Refresh board"):
+        for label in ("New game", "New game as", "Refresh board"):
             self.menu.entryconfigure(label, state="normal" if ready else "disabled")
         self.menu.entryconfigure("Flip board", state="normal" if not self.busy else "disabled")
         self.menu.entryconfigure("Reconnect", state="disabled" if self.reconnecting else "normal")
@@ -240,7 +262,7 @@ class ChessWindow:
             return
         self.busy = True
         self.clear_selection()
-        self.pending_move = (source, target) if command == 3 else None
+        self.pending_move = (source, target & 63) if command == 3 else None
         self.message.set({1: "Starting new game…", 2: "Reading board…", 3: "Engine thinking…"}[command])
         self.update_controls()
         self.draw()
@@ -264,6 +286,11 @@ class ChessWindow:
                 else:
                     self.connected = True
                     self.status, board = response
+                    if self.status in (0, 1):
+                        black = self.status == 1
+                        if command[0] == 1 or black != self.black:
+                            self.flipped = black
+                        self.black = black
                     self.changed = {n for n in range(64) if board[n] != self.board[n]} if command[0] == 3 else set()
                     self.board = list(board)
                     message = "" if self.status == 0 else STATUS[self.status]
@@ -317,10 +344,11 @@ def main():
     connection.add_argument("--port", help="FPGA serial port, e.g. COM3")
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--timeout", type=float, default=30)
+    parser.add_argument("--side", choices=("white", "black"), default="white")
     args = parser.parse_args()
     factory = (lambda: SerialTransport(args.port, args.baud, args.timeout)) if args.port else (lambda: SimulationTransport(args.timeout))
     root = tk.Tk()
-    ChessWindow(root, factory)
+    ChessWindow(root, factory, args.side)
     root.mainloop()
 
 

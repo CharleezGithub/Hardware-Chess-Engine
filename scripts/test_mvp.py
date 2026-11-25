@@ -50,8 +50,9 @@ def main():
     search1 = build("search1", "minimax_native_test", "generated/search1/KingPawnSearchHarness.v", "target/minimax_native_test.sv")
     search2 = build("search2", "minimax_native_test", "generated/search2/KingPawnSearchHarness.v", "target/minimax_native_test.sv")
     search2_plain = build("search2_plain", "minimax_native_test", "generated/search2_plain/KingPawnSearchHarness.v", "target/minimax_native_test.sv")
-    uart = build("uart", "uart_test", "generated/sim/Top.v", "generated/sim/uart_test.sv")
+    uart = build("uart", "uart_test", "generated/sim_test/Top.v", "generated/sim/uart_test.sv")
     build("interactive", "uart_test", "generated/sim/Top.v", "generated/sim/interactive.sv")
+    env["CHESS_SIM_IMAGE"] = build("interactive_test", "uart_test", "generated/sim_test/Top.v", "generated/sim/interactive.sv")
     for image, extra in [(moves, []), (search1, ["+leaf"])]:
         run([simulator, image] + extra)
 

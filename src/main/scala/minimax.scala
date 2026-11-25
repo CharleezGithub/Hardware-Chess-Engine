@@ -4,9 +4,14 @@ import chisel3.util._
 
 // samling af info der skal bruges mellem hver branch
 class SearchReg extends Bundle {
+    val history = new MoveHistory
+    val halfMoves = UInt(7.W)
     val nextMove = UInt(13.W)
     val activeMove = UInt(12.W)
     val bestMove = UInt(12.W)
+    val knight = Bool()
+    val tryKnightNext = Bool()
+    val bestKnight = Bool()
     val bestScore = SInt(32.W)
     val isMaximizing = Bool()
 
@@ -32,6 +37,14 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
     val io = IO(new Bundle {
         // Inputs
         val board = Input(Vec(8, Vec(8, UInt(4.W))))
+        val history = Input(new MoveHistory)
+        val moveHistory = Output(new MoveHistory)
+        val halfMoves = Input(UInt(7.W))
+        val nodeHalfMoves = Output(UInt(7.W))
+        val ply = Output(UInt(log2Ceil(maxDepth + 1).W))
+        val recordPosition = Output(Bool())
+        val historyDone = Input(Bool())
+        val drawn = Input(Bool())
         val start = Input(Bool())
         val isWhiteTurn = Input(Bool())
 
@@ -50,6 +63,7 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
 
         // Outputs
         val bestMove = Output(UInt(12.W))
+        val bestKnight = Output(Bool())
         val bestScore = Output(SInt(32.W))
         val busy = Output(Bool())
         val done = Output(Bool())
@@ -95,17 +109,22 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
     )
 
     // MoveGenerator
+    io.moveHistory := searchReg(currentDepth).history
+    io.nodeHalfMoves := searchReg(currentDepth).halfMoves
+    io.ply := currentDepth
     io.moveBoard := workingBoard
     io.moveCursor := searchReg(currentDepth).nextMove
     io.moveWhiteTurn := currentWhiteTurn
 
     // fsm for at komme rundt i depths
-    val sIdle :: sInit :: sGetMove :: sMakeMove :: sEvaluate :: sBacktrack :: sUpdate :: sDone :: Nil = Enum(8)
+    val sIdle :: sInit :: sGetMove :: sMakeMove :: sRecord :: sEvaluate :: sBacktrack :: sUpdate :: sDone :: Nil = Enum(9)
 
     val state = RegInit(sIdle)
 
     // The generator scans while we wait and holds its answer until we leave.
     io.moveRequest := state === sGetMove || state === sEvaluate
+    io.recordPosition := state === sRecord
+    val drawn = RegInit(false.B)
 
     switch(state) {
 
@@ -114,6 +133,8 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
                 // gem start position og spiller
                 whiteTurnReg := io.isWhiteTurn
                 workingBoard := io.board
+                searchReg(0).history := io.history
+                searchReg(0).halfMoves := io.halfMoves
                 state := sInit
             }
         }
@@ -131,6 +152,7 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
             searchReg(0).nextMove := 0.U
             searchReg(0).activeMove := 0.U
             searchReg(0).bestMove := 0.U
+            searchReg(0).bestKnight := false.B
             searchReg(0).isMaximizing := whiteTurnReg
             searchReg(0).alpha := minScore
             searchReg(0).beta := maxScore
@@ -160,6 +182,7 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
                     io.nextCursor
 
                 searchReg(currentDepth).hasMove := true.B
+                searchReg(currentDepth).knight := false.B
 
                 state := sMakeMove
 
@@ -241,16 +264,13 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
             searchReg(nextDepth).alpha := searchReg(currentDepth).alpha
             searchReg(nextDepth).beta := searchReg(currentDepth).beta
 
-            // udfør move på workingBoard
-            // Automatically promote to a queen. movedPiece above keeps the
-            // original pawn, so backtracking restores it correctly.
-            val piece = workingBoard(fromRow)(fromCol)
-            val promotesWhite = piece === pieces.white_pawn && toRow === 0.U
-            val promotesBlack = piece === pieces.black_pawn && toRow === 7.U
-            workingBoard(toRow)(toCol) := Mux(promotesWhite, pieces.white_queen,
-                Mux(promotesBlack, pieces.black_queen, piece))
-
-            workingBoard(fromRow)(fromCol) := 0.U
+            val action = new ChessMove(fromSquare, toSquare, workingBoard(fromRow)(fromCol),
+                workingBoard(toRow)(toCol))
+            val parent = searchReg(currentDepth)
+            parent.tryKnightNext := action.promotes && !parent.knight
+            action.play(workingBoard, parent.knight)
+            searchReg(nextDepth).history := action.nextHistory(searchReg(currentDepth).history)
+            searchReg(nextDepth).halfMoves := action.nextHalfMoves(parent.halfMoves)
 
             // initialiser næste depth
             searchReg(nextDepth).nextMove := 0.U
@@ -271,11 +291,13 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
 
             currentDepth := nextDepth
 
-            // evaluer hvis maxDepth er nået
-            when(nextDepth === maxDepth.U) {
-                state := sEvaluate
-            }.otherwise {
-                state := sGetMove
+            state := sRecord
+        }
+
+        is(sRecord) {
+            when(io.historyDone) {
+                drawn := io.drawn
+                state := Mux(io.drawn || currentDepth === maxDepth.U, sEvaluate, sGetMove)
             }
         }
 
@@ -283,7 +305,7 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
             // Even at the depth limit, check for mate/stalemate before using
             // the static score. Finding one legal move is enough here.
             when(io.moveValid) {
-                returnedScore := evaluator.io.score
+                returnedScore := Mux(drawn, 0.S, evaluator.io.score)
                 state := sBacktrack
             }.elsewhen(io.moveFinished) {
                 returnedScore := Mux(io.inCheck,
@@ -294,26 +316,11 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
         }
 
         is(sBacktrack) {
-            // find move som førte til denne depth
-            val playedMove = searchReg(currentDepth).playedMove
+            val child = searchReg(currentDepth)
+            val action = new ChessMove(child.playedMove(11, 6), child.playedMove(5, 0),
+                child.movedPiece, child.capturedPiece)
+            action.undo(workingBoard)
 
-            val fromSquare = playedMove(11, 6)
-            val toSquare = playedMove(5, 0)
-
-            val fromRow = fromSquare(5, 3)
-            val fromCol = fromSquare(2, 0)
-
-            val toRow = toSquare(5, 3)
-            val toCol = toSquare(2, 0)
-
-            // restore board til parent position
-            workingBoard(fromRow)(fromCol) :=
-                searchReg(currentDepth).movedPiece
-
-            workingBoard(toRow)(toCol) :=
-                searchReg(currentDepth).capturedPiece
-
-            // gå tilbage til parent depth
             currentDepth := currentDepth - 1.U
 
             state := sUpdate
@@ -356,6 +363,7 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
 
             node.bestScore := updatedBestScore
             node.bestMove := updatedBestMove
+            when(replaceBest) { node.bestKnight := node.knight }
             node.hasScored := true.B
             node.alpha := newAlpha
             node.beta := newBeta
@@ -373,6 +381,9 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
                     returnedScore := updatedBestScore
                     state := sBacktrack
                 }
+            }.elsewhen(node.tryKnightNext) {
+                node.knight := true.B
+                state := sMakeMove
             }.otherwise {
                 state := sGetMove
             }
@@ -389,6 +400,7 @@ class minimax(maxDepth: Int, enablePruning: Boolean = true) extends Module {
 
     // IO connections
     io.bestMove := bestMoveReg
+    io.bestKnight := searchReg(0).bestKnight
     io.bestScore := bestScoreReg
 
     io.busy := state =/= sIdle && state =/= sDone

@@ -34,6 +34,9 @@ class MoveGeneratorTest extends AnyFlatSpec with ChiselScalatestTester {
         dut.clock.step()
         load(dut.io.board, board)
         dut.io.whiteTurn.poke(white.B)
+        dut.io.epOnly.poke(false.B)
+        dut.io.history.castling.poke(0.U)
+        dut.io.history.epTarget.poke(0.U)
         dut.io.cursor.poke(cursor.U)
         dut.io.request.poke(true.B)
         dut.clock.step() // Accept the request. Enumeration latency depends on the position.
@@ -216,14 +219,23 @@ class KingPawnSearchHarness(depth: Int, enablePruning: Boolean = true) extends M
         val start = Input(Bool())
         val done = Output(Bool())
         val bestMove = Output(UInt(12.W))
+        val bestKnight = Output(Bool())
         val bestScore = Output(SInt(32.W))
         val workingBoard = Output(Vec(8, Vec(8, UInt(4.W))))
+        val history = Input(new MoveHistory)
         val watchSquare = Input(UInt(6.W))
         val watchPiece = Input(UInt(4.W))
         val sawPiece = Output(Bool())
     })
     val search = Module(new minimax(depth, enablePruning))
     val generator = Module(new MoveGenerator)
+    // These short fixtures start with no reversible history.
+    search.io.halfMoves := 0.U
+    search.io.historyDone := true.B
+    search.io.drawn := false.B
+    generator.io.epOnly := false.B
+    search.io.history := io.history
+    generator.io.history := search.io.moveHistory
     search.io.board := io.board
     search.io.isWhiteTurn := io.whiteTurn
     search.io.start := io.start
@@ -238,6 +250,7 @@ class KingPawnSearchHarness(depth: Int, enablePruning: Boolean = true) extends M
     search.io.inCheck := generator.io.inCheck
     io.done := search.io.done
     io.bestMove := search.io.bestMove
+    io.bestKnight := search.io.bestKnight
     io.bestScore := search.io.bestScore
     io.workingBoard := search.io.moveBoard
 

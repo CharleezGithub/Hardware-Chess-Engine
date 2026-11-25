@@ -2,6 +2,7 @@
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from types import SimpleNamespace
 
 from test_client import initial_board, legal_moves, play
@@ -31,7 +32,7 @@ class FakeTransport:
         if self.fail or self.closed:
             raise OSError("Disconnected test device")
         if frame[1] == 1:
-            self.board, self.status = initial_board(), 0
+            self.board, self.status = initial_board(), frame[2]
         return self.status, self.board.copy()
 
     def close(self):
@@ -78,6 +79,20 @@ class BoardTests(unittest.TestCase):
         self.app.on_press(event)
         self.app.on_release(event)
 
+    def test_play_black_selects_black_pieces_independently_of_orientation(self):
+        transport = FakeTransport()
+        app = self.make_window(lambda: transport)
+        app.submit(1, 1)
+        self.wait_for(lambda: not app.busy)
+        self.assertTrue(app.flipped)
+        app.flip()
+        self.click(52)
+        self.assertIsNone(app.selected)
+        self.click(12)
+        self.click(28)
+        self.wait_for(lambda: not app.busy)
+        self.assertEqual(transport.commands[-1], (3, 12, 28))
+
     def test_coordinates_flip_and_drop_outside(self):
         transport = FakeTransport()
         app = self.make_window(lambda: transport)
@@ -93,6 +108,17 @@ class BoardTests(unittest.TestCase):
         app.on_release(outside)
         self.assertEqual(transport.commands, [(1, 0, 0)])
         self.assertEqual(app.board, initial_board())
+
+    def test_promotion_menu_sends_knight_choice(self):
+        transport = FakeTransport()
+        app = self.make_window(lambda: transport)
+        app.board[8], app.board[0] = 1, 0
+        with patch.object(app.promotion_menu, "tk_popup"):
+            self.click(8)
+            self.click(0)
+        app.promotion_menu.invoke("Promote to knight")
+        self.wait_for(lambda: not app.busy)
+        self.assertEqual(transport.commands[-1], (3, 8, 64))
 
     def test_remaining_pieces_are_drawn_and_selectable(self):
         from chess_gui import GLYPHS

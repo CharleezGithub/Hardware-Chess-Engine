@@ -35,9 +35,11 @@ def play(board, move):
 class ProtocolTests(unittest.TestCase):
     def test_square_mapping_and_input(self):
         self.assertEqual(UART.parse_move("e2 e4"), (52, 36))
+        self.assertEqual(UART.parse_move("a7a8n"), (8, 64))
+        self.assertEqual(UART.parse_move("h2h1q"), (55, 63))
         self.assertEqual(UART.square("a8"), 0)
         self.assertEqual(UART.square("h1"), 63)
-        for text in ("a9a8", "i2i4", "e2", "", "e0e4"):
+        for text in ("a9a8", "i2i4", "e2", "", "e0e4", "a7a8r", "a7a8b", "e2e4n"):
             with self.assertRaises(ValueError):
                 UART.parse_move(text)
 

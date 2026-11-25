@@ -10,8 +10,8 @@ import time
 
 ROOT = Path(__file__).resolve().parent
 PIECES = dict(enumerate(".PBNRQKpbnrqk"))
-STATUS = {0: "Your turn (white).", 2: "Checkmate: white wins.",
-          3: "Checkmate: black wins.", 4: "Draw (stalemate or bare kings).",
+STATUS = {0: "Your turn (white).", 1: "Your turn (black).", 2: "Checkmate: white wins.",
+          3: "Checkmate: black wins.", 4: "Draw.",
           5: "Illegal move. Try again.", 6: "Invalid command or checksum."}
 
 
@@ -23,9 +23,11 @@ def square(name):
 
 def parse_move(text):
     text = text.lower().replace(" ", "").replace("-", "")
-    if len(text) != 4:
-        raise ValueError("Enter a move such as e2e4 or e2 e4.")
-    return square(text[:2]), square(text[2:])
+    if len(text) == 4:
+        return square(text[:2]), square(text[2:])
+    if len(text) == 5 and text[3] in "18" and text[4] in "qn":
+        return square(text[:2]), square(text[2:4]) | (64 if text[4] == "n" else 0)
+    raise ValueError("Enter a move such as e2e4, a7a8q or a7a8n.")
 
 
 def command_frame(command, start=0, end=0):
@@ -76,7 +78,7 @@ class SimulationTransport:
         fallback = Path("C:/Tools/oss-cad-suite/bin/vvp.exe")
         if not executable and fallback.exists():
             executable = str(fallback)
-        image = ROOT / "generated/sim/interactive.vvp"
+        image = ROOT / os.environ.get("CHESS_SIM_IMAGE", "generated/sim/interactive.vvp")
         if not executable or not image.exists():
             raise RuntimeError("Run 'python scripts/test_mvp.py' first; Icarus Verilog (iverilog/vvp) is required.")
         env = os.environ.copy()
@@ -127,13 +129,15 @@ def main():
     connection.add_argument("--simulate", action="store_true", help="Play against the actual Verilog engine locally")
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--timeout", type=float, default=30)
+    parser.add_argument("--side", choices=("white", "black"), default="white")
     args = parser.parse_args()
     transport = None
     try:
         transport = SimulationTransport(args.timeout) if args.simulate else SerialTransport(args.port, args.baud, args.timeout)
-        status, board = transport.exchange(command_frame(1))
-        print("White: uppercase. Black: lowercase. Queens appear automatically on promotion.")
-        print("Commands: e2e4, new, board, quit. Castling and en passant are omitted.")
+        side = args.side
+        status, board = transport.exchange(command_frame(1, int(side == "black")))
+        print("White: uppercase. Black: lowercase. Promote with q (default) or n, e.g. a7a8n.")
+        print("Commands: e2e4, new [white|black], board, quit. Castle by moving the king two squares.")
         while True:
             print("\n" + board_to_string(board))
             print(STATUS[status])
@@ -141,8 +145,10 @@ def main():
             if text in ("quit", "exit", "q"):
                 break
             try:
-                if text == "new":
-                    frame = command_frame(1)
+                if text in ("new", "new white", "new black"):
+                    if text != "new":
+                        side = text.split()[1]
+                    frame = command_frame(1, int(side == "black"))
                 elif text == "board":
                     frame = command_frame(2)
                 else:

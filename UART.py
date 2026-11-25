@@ -91,7 +91,7 @@ def send_command(ser, cmd=0x03, from_pos=0, to_pos=0):
     """
     Sends the 5-byte packet expected by UartTop:
     [0xFF, COMMAND, FROM, TO, CHECKSUM]
-    cmd: 0x01 = Reset game, 0x02 = Play move
+    cmd: 0x01 = New game, 0x02 = Read board, 0x03 = Play move, 0x04 = Set square
     """
     checksum = (cmd ^ from_pos ^ to_pos) & 0xFF
     packet = bytes([0xFF, cmd, from_pos, to_pos, checksum])
@@ -166,13 +166,20 @@ def main():
             ser.reset_input_buffer()  # Clear any existing data in the input buffer
             ser.reset_output_buffer() # Clear any existing data in the output buffer
 
-            send_command(ser, cmd=0x01)  # Send reset command to FPGA
-            receive_data(ser)  # Consume reset reply before loading squares.
-            board = string_to_board(initial_board)  # Initialize the board with the initial state
-            load_custom_board(ser, board)  # Load the initial board state into the FPGA
+            def new_game():
+                side = input("Play as white or black? [white]: ").strip().lower() or "white"
+                while side not in ("white", "black"):
+                    side = input("Enter white or black: ").strip().lower()
+                send_command(ser, cmd=1, from_pos=int(side == "black"))
+                board, status = receive_data(ser)
+                if side == "white":
+                    custom = string_to_board(initial_board)
+                    if custom != board:
+                        load_custom_board(ser, custom)
+                        board = custom
+                return board, status
 
-            status = 0  # Initialize status to 0 (White to move)
-
+            board, status = new_game()
             while True: #loop through game states
 
                 status_desc = STATUS_MESSAGES.get(status, f"Unknown status ({status})")
@@ -189,8 +196,8 @@ def main():
                 while from_pos is None:
                     src = input("\nSelect piece to move (e.g. e2) or 'r' to reset: ").strip()
                     if src.lower() == 'r':
-                        send_command(ser, cmd=0x01)
-                        continue
+                        board, status = new_game()
+                        break
                     from_pos = parse_square(src)
                     if from_pos is None:
                         print("Invalid square format. Use format like 'e2'.")
@@ -198,12 +205,16 @@ def main():
                         print(f"Square {src} is empty!")
                         from_pos = None
 
+                if from_pos is None:
+                    continue
+
                 to_pos = None
                 while to_pos is None:
-                    dst = input("Enter destination square (e.g. e4): ").strip()
-                    to_pos = parse_square(dst)
-                    if to_pos is None:
-                        print("Invalid square format. Use format like 'e4'.")
+                    dst = input("Destination (e.g. e4, or a8q/a8n for promotion): ").strip()
+                    try:
+                        _, to_pos = parse_move(src + dst)
+                    except ValueError as exc:
+                        print(exc)
 
                 print(f"Sending move from {src} to {dst}...")
                 #Measure the time taken

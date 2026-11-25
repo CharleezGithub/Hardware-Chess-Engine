@@ -61,6 +61,7 @@ def legal_moves(board, white):
 
 def generate():
     connections = [".clock(clock)", ".reset(reset)", ".io_request(request)",
+        ".io_epOnly(ep_only)", ".io_history_epTarget(ep)", ".io_history_castling(rights)",
         ".io_whiteTurn(white)", ".io_cursor(cursor)", ".io_moveValid(valid)",
         ".io_moveFinished(finished)", ".io_generatedMove(move)",
         ".io_nextCursor(next_cursor)", ".io_inCheck(in_check)"]
@@ -68,7 +69,9 @@ def generate():
     text = r'''
 `timescale 1ns/1ps
 module move_test;
-reg clock=0, reset=1, request=0, white=1;
+reg clock=0, reset=1, request=0, white=1, ep_only=0;
+reg [5:0] ep=0;
+reg [3:0] rights=0;
 always #5 clock=~clock;
 reg [3:0] board[0:63];
 reg [12:0] cursor=0;
@@ -161,6 +164,36 @@ release_request; cursor=13'd{expected + 1};
 if(!finished || valid || next_cursor!==4096) $fatal(1,"Enumeration did not finish");
 if(in_check!==1'b{int(checked(board, white))}) $fatal(1,"Wrong terminal check status");
 '''
+    # Test an exact special move via the same inclusive cursor used by the controller.
+    castle = {60: 6, 56: 4, 63: 4, 3: 12}
+    ep_board = {60: 6, 0: 12, 28: 1, 27: 7}  # e5xd6 ep
+    cases = [
+        (castle, 60, 62, 15, 0, True), (castle, 60, 58, 15, 0, True),
+        (castle, 60, 62, 4, 0, False), (castle, 60, 58, 8, 0, False),
+        ({**castle, 57: 3}, 60, 58, 15, 0, False),  # blocked b-file
+        ({**castle, 63: 0}, 60, 62, 15, 0, False),  # missing rook
+        *[({**castle, attacker: 10}, 60, 62, 15, 0, False)
+          for attacker in (4, 5, 6)],  # starting, crossing, destination square attacked
+        (ep_board, 28, 19, 0, 19, True), (ep_board, 28, 19, 0, 0, False),
+        ({**ep_board, 27: 0}, 28, 19, 0, 19, False),
+        ({0: 12, 24: 6, 27: 7, 28: 1, 31: 10}, 28, 19, 0, 19, False),
+    ]
+    for board, source, dest, rights, ep, legal in cases:
+        for white in (True, False):
+            # Mirror ranks and swap colors to check the same rule for Black.
+            mirror = 0 if white else 56
+            text += "release_request;\nfor(n=0;n<64;n=n+1) board[n]=0;\n"
+            for square, piece in board.items():
+                value = piece if white or piece == 0 else (piece + 6 if piece <= 6 else piece - 6)
+                text += f"board[{square ^ mirror}]={value};\n"
+            side_rights = rights if white else ((rights >> 2) | (rights << 2)) & 15
+            move = ((source ^ mirror) << 6) | (dest ^ mirror)
+            text += f"white={int(white)}; rights={side_rights}; ep={(ep ^ mirror) if ep else 0}; cursor={move}; ask;\n"
+            text += f'if ((valid && move=={move}) !== 1\'b{int(legal)}) $fatal(1,"Special move {move}, rights={side_rights}, ep={ep}");\n'
+            if ep:
+                text += f"release_request; ep_only=1; cursor=0; ask;\n"
+                text += f'if (valid !== 1\'b{int(legal)} || (valid && move!={move})) $fatal(1,"Repetition en passant probe");\n'
+                text += "release_request; ep_only=0;\n"
     text += '$display("PASS complete legal-move enumeration against independent oracle"); $finish; end\nendmodule\n'
     Path("generated/moves/move_test.sv").write_text(text)
 

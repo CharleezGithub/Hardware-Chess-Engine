@@ -1,7 +1,7 @@
 from pathlib import Path
 
-connections = [".clock(clock)", ".reset(reset)", ".io_whiteTurn(whiteTurn)",
-               ".io_start(start)", ".io_done(done)", ".io_bestMove(bestMove)",
+connections = [".io_history_castling(rights)", ".io_history_epTarget(ep)", ".clock(clock)", ".reset(reset)", ".io_whiteTurn(whiteTurn)",
+               ".io_start(start)", ".io_done(done)", ".io_bestMove(bestMove)", ".io_bestKnight(bestKnight)",
                ".io_bestScore(bestScore)", ".io_watchSquare(watchSquare)",
                ".io_watchPiece(watchPiece)", ".io_sawPiece(sawPiece)"]
 for n in range(64):
@@ -16,11 +16,13 @@ module minimax_native_test;
   reg reset = 1;
   reg start = 0;
   reg whiteTurn = 1;
+  reg [3:0] rights = 0;
+  reg [5:0] ep = 0;
   reg [3:0] board [0:63];
   wire [3:0] workingBoard [0:63];
   reg [5:0] watchSquare = 0;
   reg [3:0] watchPiece = 0;
-  wire sawPiece, done;
+  wire sawPiece, done, bestKnight;
   wire [11:0] bestMove;
   wire signed [31:0] bestScore;
   integer n, cycles, case_number=0;
@@ -32,7 +34,7 @@ module minimax_native_test;
 
   task prepare;
     begin
-      @(negedge clock); start = 0;
+      @(negedge clock); start = 0; rights = 0; ep = 0;
       tick;
       @(negedge clock);
       for (n = 0; n < 64; n = n + 1) board[n] = 0;
@@ -113,10 +115,28 @@ module minimax_native_test;
       $display("PASS checkmate at depth-1 horizon");
       $finish;
     end
+    prepare;
+    whiteTurn = 1; ep = 19; // e5xd6 en passant wins the pawn.
+    board[60] = 6; board[0] = 12; board[28] = 1; board[27] = 7;
+    run_search;
+    if (bestMove !== ((28 << 6) | 19)) $fatal(1, "Search missed en passant");
+    prepare;
+    whiteTurn = 1; rights = 8;
+    board[60] = 6; board[63] = 4; board[0] = 12;
+    watchSquare = 62; watchPiece = 6; // Only castling reaches g1 at this depth.
+    run_search;
+    if (!sawPiece) $fatal(1, "Search never castled");
     promotion_case(1, 0);
     promotion_case(0, 0);
     promotion_case(1, 1);
     promotion_case(0, 1);
+    // With Kc7 boxed in, a8=N is mate; a8=Q leaves Kb6.
+    prepare;
+    whiteTurn = 1;
+    board[4] = 4; board[8] = 1; board[10] = 12; board[12] = 6; board[45] = 2;
+    run_search;
+    if (bestMove !== (8 << 6) || !bestKnight || bestScore !== 99999)
+      $fatal(1, "Missed knight promotion mate");
     advancement_case(1, 0);
     advancement_case(0, 0);
     advancement_case(1, 1);

@@ -1,15 +1,16 @@
 # Hardware chess engine
 
-Human plays white and the engine plays black from the standard 32-piece
-starting position. All six piece types can move, capture and give check. The
-FPGA uses depth-3 minimax; local RTL simulation uses depth 4 with alpha-beta
-pruning. Pawns automatically promote to queens.
+Choose either color from the standard starting position. White moves first;
+if you play Black, the engine makes the opening move. All six piece types can move, capture and give check. The
+FPGA uses depth-6 minimax; local RTL simulation uses depth 4 with alpha-beta
+pruning. Pawns can promote to a queen or a knight, and the engine searches both choices.
 
 The hardware owns the board and validates every human move. It handles pawn
 single/double moves and captures, knight jumps, bishop/rook/queen sliding moves
 with blockers, king safety, checkmate, stalemate, bare-king draws, promotion,
-and new games. Castling, en passant, underpromotion, repetition and the
-fifty-move rule remain outside the current implementation.
+castling, en passant, and new games. The game automatically claims a draw on
+the third occurrence of a position or after 100 consecutive half-moves without
+a pawn move or capture. Checkmate takes precedence.
 
 ## Play locally against the actual RTL
 
@@ -29,7 +30,10 @@ client tests. It also creates `generated/sim/interactive.vvp`, used by
 `--simulate`. This mode runs the real Top, UART receiver/transmitter, move
 generator and minimax; it is not a separate Python chess engine.
 
-Enter moves such as `e2e4` or `e2 e4`. Other commands: `board`, `new`, `quit`.
+Enter moves such as `e2e4` or `e2 e4`. Castle by moving the king two squares (e.g. `e1g1`). For en passant, enter the pawn move to the empty capture square.
+For promotion, enter `a7a8n` for a knight or `a7a8q` for a queen. Omitting the suffix selects a queen.
+Other commands: `board`, `new`, `new white`, `new black`, `quit`.
+Use `--side black` to start as Black with either the GUI or the serial/simulator CLI.
 Uppercase pieces are white, lowercase pieces are black. Illegal moves leave
 the board unchanged. After game over, enter `new` to restart.
 
@@ -41,8 +45,9 @@ After the setup above, launch the Python window:
 python chess_gui.py --timeout 600
 ```
 
-Click a white piece and its destination, or drag and drop it. The engine plays
-black. The board highlights changed squares after each turn and reports illegal
+Right-click and choose **New game as** and select White or Black.
+Click one of your pieces and its destination, or drag and drop it. On promotion,
+choose **Promote to queen** or **Promote to knight**. The board highlights changed squares after each turn and reports illegal
 moves and game results in the window title. Right-click the board for **New game**,
 **Refresh board**, **Flip board**, or **Reconnect**; Escape clears the selection.
 The window shows only the board and coordinates. UART does not currently send
@@ -88,10 +93,10 @@ The build creates `build/fpga/chess.bit`, a routed checkpoint, utilization and
 timing reports. It fails on negative setup or hold slack. Programming requires
 a connected Basys 3; simulation does not.
 
-`fpga/BasysTop.sv` is the synthesis top. Its MMCM derives a 20 MHz engine clock
+`fpga/BasysTop.sv` is the synthesis top. Its MMCM derives a 32 MHz engine clock
 from the board's 100 MHz oscillator and synchronizes reset release. Do not wire
 the default generated `Top` directly to 100 MHz: its UART is configured for the
-20 MHz clock. The existing `basys3.xdc` supplies the pins and oscillator timing.
+32 MHz clock. The existing `basys3.xdc` supplies the pins and oscillator timing.
 Switch 15 resets the hardware. Button 0 queues a new game. LEDs 0–2 show game
 status, LED 8 shows controller activity, and LED 9 shows UART transmission.
 Use `new` to restart while the client is open. After a physical reset, restart
@@ -106,11 +111,14 @@ python scripts/test_mvp.py
 This is the fast, bundled MVP check. It covers:
 
 - Complete move enumeration against an independent software rules oracle.
-- Mate at the search horizon, promotion for both colors, captures and undo.
+- Castling and en passant legality, including pinned pawns and attacked king squares.
+- Mate at the search horizon, queen and knight promotion, captures and undo.
 - Depth-2 alpha-beta results against unpruned minimax, with cycle savings and
   complete board restoration checked on the same positions.
 - Real UART bits: framing, checksums, truncated-packet recovery and illegal moves.
-- Consecutive human/engine turns, both winners, stalemate, bare kings and reset.
+- Playing either color, both winners, stalemate, bare kings, threefold repetition,
+  the fifty-move rule and reset. UART and client regressions use depth 1 to keep
+  run times short. Interactive play uses the depth-4 simulator.
 - The real Python client and terminal UI playing against the UART RTL simulator.
 - Visual-board clicks, dragging, connection recovery, and a full RTL engine turn
   (GUI tests are skipped if no graphical display is available).
@@ -122,8 +130,8 @@ searches; use the native runner for routine MVP verification.
 
 ## Code and interfaces
 
-`GameController.scala` owns the committed board, validates white moves, runs
-black's search, applies the chosen move and reports the game state. It shares
+`GameController.scala` owns the committed board, validates human moves, runs
+the engine's search, applies the chosen move and reports the game state. It shares
 one `MoveGenerator` with minimax. `Top.scala` connects the controller and
 UART transport. `UartTop` handles the current serial protocol. The old `Board`
 module remains a standalone exercise and is not used in the playable top.
@@ -148,18 +156,23 @@ sending another. A packet interrupted for 100 ms is discarded.
 ```text
 Request (5 bytes):  FF command from to checksum
   command: 01 new game, 02 read board, 03 move, 04 set square
+  new game: from = 0 (human White) or 1 (human Black), to = 0
+  move: from = source, to bits 0..5 = destination, bit 6 = promote to knight
   set square: from = square index, to = piece ID
   checksum: command XOR from XOR to
 
 Reply (33 bytes):   board[32] status
   each board byte packs two squares: earlier square in the high nibble
-  status: 00 white to move, 02 white wins, 03 black wins, 04 draw,
+  status: 00 human White to move, 01 human Black to move, 02 white wins, 03 black wins, 04 draw,
           05 illegal move, 06 invalid command/checksum
 ```
 
 Replies have no header or checksum; keep serial requests and replies aligned.
 
-Both sides apply promotion automatically; there is no promotion-choice field.
+Editing a square clears castling and en passant rights and starts a fresh draw history.
+Search and actual play share an exact position history. Repetition compares the
+pieces, side to move, castling rights and availability of a legal en passant capture.
+Set bit 6 only for a knight promotion. Leaving it clear selects a queen on promotion.
 The reply after a legal human move contains the board after the engine's reply,
 or the final board if the game ended before the engine could move.
 
