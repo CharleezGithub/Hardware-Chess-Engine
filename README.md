@@ -46,6 +46,11 @@ controls. To use a programmed FPGA, close the serial CLI and run
 `python chess_gui.py --port COM3` with your board's port.
 
 ## Play on Basys 3
+To compile the chisel project of a given depth run:
+
+```bash
+sbt "run --max-depth 6 --target-dir generated/fpga"
+```
 
 After local setup generates `generated/fpga/Top.v`, run these commands from
 the repository root with Vivado on your PATH and the board connected.
@@ -55,7 +60,10 @@ vivado -mode batch -source fpga/build.tcl
 vivado -mode batch -source fpga/program.tcl
 python UART.py --port COM3
 ```
-
+Or use the visual board instead of the terminal, `chess_gui.py`:
+```bash
+python chess_gui.py --port COM3 --timeout 600
+```
 Find your port with `python -m serial.tools.list_ports` and replace `COM3`.
 The board uses 115200 baud, 8N1. The build creates `build/fpga/chess.bit`
 if setup and hold timing pass.
