@@ -41,5 +41,24 @@ class Top(clockFreq: Int = 32000000, baudRate: Int = 115200, maxDepth: Int = 6 )
 }
 
 object Top extends App {
-  emitVerilog(new Top, args)
+  var maxDepth = 6
+  val chiselArgs = scala.collection.mutable.ArrayBuffer[String]()
+
+  var i = 0
+  while (i < args.length) {
+    args(i) match {
+      case "--max-depth" if i + 1 < args.length =>
+        maxDepth = args(i + 1).toInt
+        i += 2
+      case arg if arg.startsWith("--max-depth=") =>
+        maxDepth = arg.stripPrefix("--max-depth=").toInt
+        i += 1
+      case other =>
+        chiselArgs += other
+        i += 1
+    }
+  }
+
+  println(s"Generating Top Verilog with maxDepth = $maxDepth")
+  emitVerilog(new Top(maxDepth = maxDepth), chiselArgs.toArray)
 }
