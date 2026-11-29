@@ -196,11 +196,19 @@ The time estimations are based on a sequence of several moves rather than a sing
 6. Bishop `f1` to `h3`
 
 ## Analysis & Optimal Depth Selection
+![Move Response Time vs. Search Depth](pictures/1_response_time_log.png)
+
 According to chessworld [ChessWorld](https://www.chessworld.net/how-many-moves-are-in-an-average-chess-game.asp), in an average game of chess each player performs 40 moves, where each player is given a clock counting down from 10 minutes. Meaning each player has a total of 10 minutes allocated of thinking, or 15 seconds on average per move to think. Therefore a chess engine of higher depth, for example 9, may be able to compute higher quality moves, but lose on time after a few moves. Therefore the response time is a very relevant measurement for the chess engine's performance, and needs to be within a reasonable range that does not result in the engine losing in a time out, but still can compute good quality.
 At a depth of 7, computation time can last up to nearly 1 minute, while at a depth of 6 it shouldn't exceed 10 seconds. Therefore the most optimal depth of our chess engine is 6.
 ### Area
+| LUT Scaling | Flip-Flop Scaling |
+| :---: | :---: |
+| ![LUT Count](pictures/4_lut_count.png) | ![Flip-Flop Count](pictures/5_ff_count.png) |
+
 As can be seen in the search depth analysis table, the Flip Flop and LUT usage proposes no real bottleneck for our chess engine generator. This is mainly due to the hardware we generate based on depth only consisting of registers, which is also why LUT usage remains roughly the same (~52-58%). The registers generated are enough to calculate one of the search trees main branch, these same registers are then used to calculate another branch. This allows linear register growth based on the tree depth, as can be observed in the search depth analysis table our chess hardware generator grows about 155 Flip Flops per depth level. 
 ### $F_{max}$
+![Fmax](pictures/6_fmax.png)
+
 Across the 9 different builds displayed in the search depth analysis table, the max frequency stays within the $32.8\text{ - }34 \text{ MHz}$ leaving only $0.7\text{ - }1.8 \text{ ns}$ of slack. Since our current chess engine generator design cannot run at a higher frequency than $34 \text{ MHz}$, we would have to optimize our current design to possibly increase the board frequency. The current given critical path, from Vivado, is:
 
 
