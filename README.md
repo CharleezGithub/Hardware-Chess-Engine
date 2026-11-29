@@ -8,6 +8,16 @@ The engine enforces king safety, detects checkmate, stalemate, and bare-king
 draws, and promotes pawns to queens. Castling, en passant, underpromotion,
 repetition, and the fifty-move rule are unsupported.
 
+The following is the purpose of all the modules in src:
+| File name            | Purpose                                                                                                                         |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Board.scala          | Stores the current board state and sends the updated board to the chess UI once a move has been generated.                      |
+| Top.scala            | Defines the desired search depth and connects all hardware modules.                                                             |
+| Eval.scala           | Evaluates the board state whenever the Minimax module needs to determine the strength of a generated position.                  |
+| MoveGenerator.scala  | Holds a bit array of all possible moves, checks their legality, and returns valid moves to the Minimax module.                  |
+| Minimax.scala        | Implements the core hardware pipeline, evaluates the branches of the search tree, and prunes branches using alpha-beta pruning. |
+| GameController.scala | Contains the game state machine, handles initialization, and controls the overall flow of the game.                             |
+
 ## Play locally against the actual RTL
 
 Install Java, sbt, Python 3.9+, and Icarus Verilog (`iverilog` and `vvp`).
@@ -87,6 +97,34 @@ Reply (33 bytes)   board[32] status, no header or checksum
   status           00 White to move, 02 White wins, 03 Black wins, 04 draw,
                    05 illegal move, 06 invalid command/checksum
 ```
+
+## Estimated rating of the chess engine
+
+To asses the possible rating we chose to make it play four games against rated bots on chess.com, while it is not exact enough to make a definitive statement about our rating, it works well as a qualiufied estimation. As seen on the table under it won every single match up until the 2000 rated bot, where it continuously drew against the opposing bot, we use this information as a basis of our claim that our engine should play like someone rated around 2000 ELO. 
+
+
+| Opponent Elo rating | Wins (out of 4 games) |
+| ------------------- | --------------------- |
+| 100                 | 4/4                   |
+| 200                 | 4/4                   |
+| 300                 | 4/4                   |
+| 400                 | 4/4                   |
+| 500                 | 4/4                   |
+| 600                 | 4/4                   |
+| 700                 | 4/4                   |
+| 800                 | 4/4                   |
+| 900                 | 4/4                   |
+| 1000                | 4/4                   |
+| 1100                | 4/4                   |
+| 1200                | 4/4                   |
+| 1300                | 4/4                   |
+| 1400                | 4/4                   |
+| 1500                | 4/4                   |
+| 1600                | 4/4                   |
+| 1700                | 4/4                   |
+| 1800                | 4/4                   |
+| 2000                | Draws                 |
+
 
 ## Chess engine results in different depth
 
