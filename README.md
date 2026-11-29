@@ -2,7 +2,7 @@
 
 Human plays white and the engine plays black from the standard 32-piece
 starting position. All six piece types can move, capture and give check. The
-FPGA uses depth-3 minimax; local RTL simulation uses depth 4 with alpha-beta
+FPGA uses depth-6 minimax; local RTL simulation uses depth 4 with alpha-beta
 pruning. Pawns automatically promote to queens.
 
 The hardware owns the board and validates every human move. It handles pawn
