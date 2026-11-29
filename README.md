@@ -207,7 +207,7 @@ At a depth of 7, computation time can last up to nearly 1 minute, while at a dep
 
 ![prcntUsage](pictures/3_fpga_utilization_pct.png)
 
-As can be seen in the above graphs, the Flip Flop and LUT usage proposes no real bottleneck for our chess engine generator. This is mainly due to the hardware we generate based on depth only consisting of registers, which is also why LUT usage remains roughly the same (~52-58%). The registers generated are enough to calculate one of the search trees main branch, these same registers are then used to calculate another branch. This allows linear register growth based on the tree depth, as can be observed in the search depth analysis table our chess hardware generator grows about 155 Flip Flops per depth level. 
+As can be seen in the above graphs, the Flip Flop and LUT usage proposes no real bottleneck for our chess engine generator. This is mainly due to the hardware we generate based on depth only consisting of registers, which is also why LUT usage remains roughly the same (~52-58%). The registers generated are enough to calculate one of the search trees main branch, these same registers are then used to calculate another branch. This allows linear register growth based on the tree depth, as can be observed in the search depth analysis table our chess hardware generator grows about 156 Flip Flops per depth level. 
 ### $F_{max}$
 ![Fmax](pictures/6_fmax.png)
 
